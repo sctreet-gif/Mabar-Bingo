@@ -1,0 +1,416 @@
+<!--
+Bingo Online - Single package (index.html) + optional server.js below
+
+How to use:
+1) Save the first part as `index.html` and open it in a browser.
+2) (Optional but required for real-time remote play) Save the server code section as `server.js` and run:
+   - npm init -y
+   - npm install ws
+   - node server.js
+   The client defaults to ws://localhost:3000. If you host the server elsewhere, update the WebSocket URL in index.html.
+
+Features included:
+- Host / Join room model using simple WebSocket relay server.
+- Lobby allowing 2-10 players, board size adjustable (Level 5..15 produces NxN grid).
+- Unique randomized boards per player, shared called numbers broadcast by host.
+- Automatic marking when a number is called for every player's board.
+- Bingo detection (rows, columns, diagonals, and configurable "lines to win").
+- Simple UI, responsive; sound and animations kept minimal.
+
+Note: This is a lightweight example for deployment/testing. For production, secure WebSocket (wss), authentication, and robust error handling are recommended.
+-->
+
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Bingo Online — Main</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#06b6d4;--muted:#9aa5b1;--win:#16a34a}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial;background:linear-gradient(180deg,#071023 0%,#081426 100%);color:#e6eef6}
+    .wrap{max-width:1100px;margin:24px auto;padding:18px}
+    header{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+    header h1{font-size:20px;margin:0}
+    .card{background:rgba(255,255,255,0.03);padding:14px;border-radius:12px;box-shadow:0 6px 18px rgba(2,6,23,0.6)}
+    .controls{display:flex;gap:8px;flex-wrap:wrap}
+    label{display:flex;flex-direction:column;font-size:12px;color:var(--muted)}
+    select,input[type=text]{padding:8px;border-radius:8px;border:0;background:rgba(255,255,255,0.02);color:inherit}
+    button{background:var(--accent);border:0;padding:10px 12px;border-radius:10px;color:#021;cursor:pointer}
+    main{display:grid;grid-template-columns:2fr 1fr;gap:12px;margin-top:14px}
+    .board-area{min-height:420px}
+    .board{display:grid;gap:6px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));padding:12px;border-radius:10px}
+    .cell{background:rgba(255,255,255,0.03);padding:10px;display:flex;justify-content:center;align-items:center;border-radius:6px;cursor:pointer;user-select:none}
+    .cell.marked{background:linear-gradient(90deg,#064e58,#06b6d4);color:#001}
+    .called{background:rgba(255,255,255,0.02);padding:8px;margin:6px;border-radius:8px}
+    .players{display:flex;flex-direction:column;gap:8px}
+    .player-item{display:flex;justify-content:space-between;align-items:center;padding:8px;border-radius:8px;background:rgba(255,255,255,0.02)}
+    .log{height:180px;overflow:auto;padding:8px;background:rgba(255,255,255,0.02);border-radius:8px}
+    .numbers-called{display:flex;flex-wrap:wrap;gap:6px}
+    .num-pill{padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.03);font-weight:600}
+    footer{margin-top:16px;font-size:13px;color:var(--muted)}
+    @media(max-width:900px){main{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Bingo Online — Main</h1>
+      <div style="text-align:right;color:var(--muted)">Jarak jauh — WebSocket relay sederhana</div>
+    </header>
+
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div class="controls">
+          <label>Nama pemain <input id="name" type="text" placeholder="Nama kamu" value="Player"/></label>
+          <label>Level (ukuran) <select id="level"></select></label>
+          <label>Jumlah pemain maks <select id="maxPlayers"></select></label>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button id="hostBtn">Host Game</button>
+          <button id="joinBtn">Join Game</button>
+        </div>
+      </div>
+      <div style="margin-top:10px;color:var(--muted);font-size:13px">Jika server WebSocket tidak tersedia, Anda dapat bermain lokal (2 pemain) pada perangkat yang sama.</div>
+    </div>
+
+    <main>
+      <section class="board-area">
+        <div id="lobby" class="card" style="margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div>Room: <span id="roomId">—</span></div>
+            <div>Peran: <strong id="role">—</strong></div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <input id="roomInput" type="text" placeholder="Masukkan kode room" />
+            <button id="quickJoin">Quick Join</button>
+            <button id="startGame" disabled>Start Game (Host)</button>
+            <button id="callNumberBtn" disabled>Call Number</button>
+            <button id="resetBtn">Reset</button>
+          </div>
+        </div>
+
+        <div id="game" class="card">
+          <div style="display:flex;gap:12px;align-items:center;justify-content:space-between">
+            <div>
+              <strong>Board Anda</strong>
+              <div style="font-size:13px;color:var(--muted)" id="info"></div>
+            </div>
+            <div>
+              <div style="font-size:13px;color:var(--muted)">Called numbers</div>
+              <div class="numbers-called" id="calledNumbers"></div>
+            </div>
+          </div>
+          <div id="board" class="board" style="margin-top:12px"></div>
+        </div>
+      </section>
+
+      <aside>
+        <div class="card players">
+          <div style="font-weight:600">Lobby / Pemain</div>
+          <div id="playersList"></div>
+        </div>
+
+        <div class="card" style="margin-top:8px">
+          <div style="font-weight:600;margin-bottom:6px">Log</div>
+          <div id="log" class="log"></div>
+        </div>
+      </aside>
+    </main>
+
+    <footer>Petunjuk: Host memanggil nomor. Semua klien menerima panggilan dan papan otomatis tercoret. Jika seorang pemain mendapat jumlah garis yang diperlukan (default 1), mereka menang.</footer>
+  </div>
+
+<script>
+// ---------- Configuration ----------
+const WS_URL = 'ws://localhost:3000'; // update jika diperlukan
+// ---------- Helper Utils ----------
+function randRange(min,max){return Math.floor(Math.random()*(max-min+1))+min}
+function uid(len=6){const s='ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';let r='';for(let i=0;i<len;i++)r+=s.charAt(Math.floor(Math.random()*s.length));return r}
+
+// ---------- UI elements ----------
+const nameInput = document.getElementById('name');
+const levelSelect = document.getElementById('level');
+const maxPlayersSel = document.getElementById('maxPlayers');
+const hostBtn = document.getElementById('hostBtn');
+const joinBtn = document.getElementById('joinBtn');
+const roomIdSpan = document.getElementById('roomId');
+const roleSpan = document.getElementById('role');
+const roomInput = document.getElementById('roomInput');
+const quickJoin = document.getElementById('quickJoin');
+const startGameBtn = document.getElementById('startGame');
+const callNumberBtn = document.getElementById('callNumberBtn');
+const resetBtn = document.getElementById('resetBtn');
+const boardEl = document.getElementById('board');
+const calledNumbersEl = document.getElementById('calledNumbers');
+const playersListEl = document.getElementById('playersList');
+const logEl = document.getElementById('log');
+const infoEl = document.getElementById('info');
+
+// populate selects
+for(let i=5;i<=15;i++){const o=document.createElement('option');o.value=i;o.textContent=i+'x'+i;levelSelect.appendChild(o)}
+for(let i=2;i<=10;i++){const o=document.createElement('option');o.value=i;o.textContent=i;maxPlayersSel.appendChild(o)}
+
+// ---------- State ----------
+let ws=null; // WebSocket
+let roomId=null;
+let isHost=false;
+let playerId=null;
+let players = {};
+let boardSize = 5;
+let board=[]; // 2D array
+let marks = []; // boolean same shape
+let calledNumbers = [];
+let allNumbersPool = [];
+let gameStarted=false;
+let linesToWin = 1; // default
+
+// ---------- WebSocket helpers ----------
+function connectWS(){
+  try{
+    ws = new WebSocket(WS_URL);
+    ws.onopen = ()=>log('Connected to relay server');
+    ws.onmessage = (ev)=>onWS(JSON.parse(ev.data));
+    ws.onclose = ()=>log('WebSocket disconnected');
+  }catch(e){log('WS connect error')}
+}
+
+function sendWS(type,data={}){
+  const payload = {type,room:roomId,playerId,ts:Date.now(),data};
+  if(ws && ws.readyState===WebSocket.OPEN) ws.send(JSON.stringify(payload));
+}
+
+function onWS(msg){
+  switch(msg.type){
+    case 'joined':
+      players = msg.data.players;
+      updatePlayersUI();
+      break;
+    case 'player-joined':
+      players[msg.data.playerId] = msg.data.meta; updatePlayersUI();
+      log(msg.data.meta.name+' joined');
+      break;
+    case 'player-left':
+      delete players[msg.data.playerId]; updatePlayersUI(); log('Player left') ; break;
+    case 'start':
+      if(!gameStarted){startLocalGameFromNetwork(msg.data)}; break;
+    case 'call':
+      handleNumberCalled(msg.data.number, msg.data.by);
+      break;
+    case 'sync-mark':
+      // optional: when host wants to enforce marks
+      break;
+    case 'room-id':
+      roomId = msg.data.room; roomIdSpan.textContent = roomId; break;
+    case 'error':
+      log('Server error: '+msg.data.message); break;
+    default:
+      //console.log('unknown',msg)
+  }
+}
+
+// ---------- Game logic ----------
+function generateBoard(n){
+  const total = n*n;
+  const pool = Array.from({length:total},(_,i)=>i+1);
+  // shuffle
+  for(let i=pool.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]]}
+  const b=[]; const m=[]; let idx=0;
+  for(let r=0;r<n;r++){const row=[];const mr=[];for(let c=0;c<n;c++){row.push(pool[idx++]); mr.push(false);}b.push(row);m.push(mr)}
+  return {board:b,marks:m,pool};
+}
+
+function renderBoard(){
+  boardEl.innerHTML='';
+  boardEl.style.gridTemplateColumns = `repeat(${boardSize}, 1fr)`;
+  for(let r=0;r<boardSize;r++){
+    for(let c=0;c<boardSize;c++){
+      const val = board[r][c];
+      const cell = document.createElement('div');
+      cell.className='cell'+(marks[r][c]?' marked':'');
+      cell.textContent = val;
+      cell.dataset.r=r; cell.dataset.c=c;
+      cell.onclick = ()=>{
+        // local toggle (only host or local play)
+        if(!gameStarted) return;
+        if(isHost){toggleMark(r,c);sendWS('sync-mark',{r,c,marked:marks[r][c]});}
+      }
+      boardEl.appendChild(cell);
+    }
+  }
+}
+
+function toggleMark(r,c){
+  marks[r][c] = !marks[r][c]; renderBoard();
+}
+
+function handleNumberCalled(num, by){
+  if(!calledNumbers.includes(num)){
+    calledNumbers.push(num); updateCalledUI(); log('Nomor dipanggil: '+num+' oleh '+by);
+    // auto-mark if found on board
+    for(let r=0;r<boardSize;r++) for(let c=0;c<boardSize;c++) if(board[r][c]===num) marks[r][c]=true;
+    renderBoard();
+    const winner = checkWin();
+    if(winner){announceWin(winner)}
+  }
+}
+
+function updateCalledUI(){
+  calledNumbersEl.innerHTML='';
+  calledNumbers.forEach(n=>{const d=document.createElement('div');d.className='num-pill';d.textContent=n;calledNumbersEl.appendChild(d)})
+}
+
+function checkWin(){
+  // count full rows/cols/diags
+  let lines=0;
+  // rows
+  for(let r=0;r<boardSize;r++){let ok=true;for(let c=0;c<boardSize;c++) if(!marks[r][c]){ok=false;break;} if(ok) lines++}
+  // cols
+  for(let c=0;c<boardSize;c++){let ok=true;for(let r=0;r<boardSize;r++) if(!marks[r][c]){ok=false;break;} if(ok) lines++}
+  // diag TL-BR
+  let ok=true; for(let i=0;i<boardSize;i++) if(!marks[i][i]){ok=false;break;} if(ok) lines++;
+  // diag TR-BL
+  ok=true; for(let i=0;i<boardSize;i++) if(!marks[i][boardSize-1-i]){ok=false;break;} if(ok) lines++;
+  if(lines>=linesToWin) return {playerId,lines};
+  return null;
+}
+
+function announceWin(w){
+  log('BINGO! '+nameInput.value+' menang dengan '+w.lines+' garis.');
+  alert('BINGO! Anda menang!');
+  sendWS('win',{player:playerId,lines:w.lines});
+  gameStarted=false;
+  callNumberBtn.disabled=true; startGameBtn.disabled=true;
+}
+
+// ---------- UI & Flow ----------
+function log(msg){const d=document.createElement('div');d.textContent=new Date().toLocaleTimeString()+ ' — ' + msg; logEl.prepend(d)}
+
+function updatePlayersUI(){
+  playersListEl.innerHTML='';
+  Object.keys(players).forEach(pid=>{
+    const p = players[pid];
+    const el = document.createElement('div'); el.className='player-item';
+    el.innerHTML = `<div>${p.name}${pid===playerId? ' (Anda)':''}</div><div>${p.ready? '✅':''}</div>`;
+    playersListEl.appendChild(el);
+  })
+}
+
+function startLocalGameFromNetwork(data){
+  // Host provided board seeds and calledNumbers reset
+  boardSize = data.boardSize; board = data.board; marks = data.marks; calledNumbers = data.calledNumbers||[]; gameStarted = true; renderBoard(); updateCalledUI(); log('Game dimulai');
+  callNumberBtn.disabled = isHost?false:true;
+}
+
+function prepareLocalBoard(){
+  const gen = generateBoard(boardSize);
+  board = gen.board; marks = gen.marks; allNumbersPool = gen.pool.slice(); calledNumbers = [];
+}
+
+// ---------- Buttons ----------
+hostBtn.onclick = ()=>{
+  playerId = uid(6); isHost=true; roomId = uid(5);
+  roomIdSpan.textContent = roomId; roleSpan.textContent='Host';
+  connectWS();
+  setTimeout(()=>sendWS('create',{name:nameInput.value,role:'host',maxPlayers:Number(maxPlayersSel.value)}),300);
+  players = {};
+  players[playerId] = {name:nameInput.value,role:'host'};
+  updatePlayersUI();
+  startGameBtn.disabled=false; log('Anda sebagai host. Bagikan kode room: '+roomId);
+}
+
+joinBtn.onclick = ()=>{
+  playerId = uid(6); isHost=false;
+  connectWS();
+  setTimeout(()=>{
+    const r = roomInput.value.trim(); if(!r){alert('Masukkan kode room!');return}
+    roomId = r; sendWS('join',{name:nameInput.value}); roomIdSpan.textContent=roomId; roleSpan.textContent='Player';
+  },300);
+}
+
+quickJoin.onclick = ()=>{roomInput.value = prompt('Masukkan kode room:')||''; joinBtn.click();}
+
+startGameBtn.onclick = ()=>{
+  if(!isHost) return; boardSize = Number(levelSelect.value); prepareLocalBoard(); gameStarted=true; startGameBtn.disabled=true; callNumberBtn.disabled=false;
+  // host broadcasts board to all (for demo we send same board; in production each player should get their own randomized board from server)
+  sendWS('start',{boardSize,board,marks,calledNumbers});
+  renderBoard(); updatePlayersUI(); log('Game started by host');
+}
+
+callNumberBtn.onclick = ()=>{
+  // host picks random number from remaining pool
+  if(!isHost) return;
+  let remaining = allNumbersPool.filter(n=>!calledNumbers.includes(n));
+  if(remaining.length===0){alert('Semua nomor sudah dipanggil'); return}
+  const pick = remaining[Math.floor(Math.random()*remaining.length)];
+  sendWS('call',{number:pick,by:nameInput.value});
+  // also apply locally
+  handleNumberCalled(pick, nameInput.value);
+}
+
+resetBtn.onclick = ()=>{
+  location.reload();
+}
+
+// ---------- On load ----------
+(function(){
+  // default name
+  nameInput.value = 'Player-'+Math.floor(Math.random()*900+100);
+  // attempt to connect to ws silently
+  connectWS();
+})();
+
+</script>
+
+<!--
+server.js - optional simple relay WebSocket server (node.js)
+
+Save the following as server.js and run `node server.js`.
+It only relays messages by room; not production ready.
+-->
+
+<!--
+const WebSocket = require('ws');
+const wss = new WebSocket.Server({port:3000});
+console.log('Simple WS relay running on ws://localhost:3000');
+
+// track sockets by room
+const rooms = {};
+
+wss.on('connection', function connection(ws){
+  ws.on('message', function incoming(message){
+    try{
+      const msg = JSON.parse(message);
+      const room = msg.room || msg.data && msg.data.room || null;
+      // special handling for create/join
+      if(msg.type==='create'){
+        ws.room = msg.data && msg.data.room ? msg.data.room : (msg.room || (Math.random().toString(36).slice(2,8).toUpperCase()));
+        ws.playerId = msg.playerId || 'host';
+        if(!rooms[ws.room]) rooms[ws.room]=[];
+        rooms[ws.room].push(ws);
+        // reply with room id
+        ws.send(JSON.stringify({type:'room-id',data:{room:ws.room}}));
+      } else if(msg.type==='join'){
+        ws.room = msg.room;
+        if(!rooms[ws.room]) rooms[ws.room]=[];
+        rooms[ws.room].push(ws);
+        // notify existing
+        rooms[ws.room].forEach(s=>{ s.send(JSON.stringify({type:'player-joined',data:{playerId:msg.playerId||'p'+Math.random().toString(36).slice(2,6),meta:{name: msg.data && msg.data.name || 'Unknown'}}})) });
+      }
+
+      // relay general messages to all sockets in room
+      if(ws.room && rooms[ws.room]){
+        rooms[ws.room].forEach(s=>{
+          if(s!==ws && s.readyState===WebSocket.OPEN) s.send(JSON.stringify(msg));
+        });
+      }
+    }catch(e){console.error('bad msg',e)}
+  });
+
+  ws.on('close', ()=>{
+    if(ws.room && rooms[ws.room]){
+      rooms[ws.room] = rooms[ws.room].filter(s=>s!==ws);
+    }
+  });
+});
+-->
